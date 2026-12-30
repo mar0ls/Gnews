@@ -1,0 +1,6 @@
+line-length = 120
+target-version = "py39"
+exclude = [".venv", ".models"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

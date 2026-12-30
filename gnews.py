@@ -1,82 +1,103 @@
-from pygooglenews import GoogleNews
-import pandas as pd
-from textblob import TextBlob
+#!/usr/bin/env python3
+"""Search Google News (RSS), translate titles, score sentiment and save to CSV."""
+
+import argparse
+import csv
+import sys
 import time
 
-def get_titles(keyword):
-    news= []
-    gn = GoogleNews(lang=f'{lang}',country=f'{country}')
-    search = gn.search(keyword)
-    articles = search['entries']
-    for i in articles:
-        article= {'title': i.title, 'link': i.link,'published':i.published}
-        news.append(article)
-        print(article)
-    return news
+import models
+from newsfeed import NewsFeed, safe_cell
+from runtime import LANGUAGES
 
-def sentiment(text):
-    blob=TextBlob(text)
-    return blob.sentiment.polarity
+FIELDS = ["date", "source", "title", "translation", "sentiment", "link"]
 
-def translation(text):
-    blob = TextBlob(text)
-    return str(blob.translate(from_lang=f'{lang}', to='pl'))
+
+def build_rows(articles, lang, target):
+    titles = [article.title for article in articles]
+    translations = [""] * len(titles) if lang == target else models.translate_batch(titles, lang, target)
+    scores = models.sentiment_batch(titles)
+    return [
+        {
+            "date": article.published.date().isoformat() if article.published else "",
+            "source": article.source,
+            "title": article.title,
+            "translation": translation,
+            "sentiment": score,
+            "link": article.link,
+        }
+        for article, translation, (_, score) in zip(articles, translations, scores)
+    ]
+
+
+def save_csv(rows, path):
+    # utf-8-sig lets Excel display non-ASCII characters correctly
+    with open(path, "w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.DictWriter(file, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows({name: safe_cell(value) for name, value in row.items()} for row in rows)
+
 
 def banner():
-    print('''
+    print("""
 ░██████╗░███╗░░██╗███████╗░██╗░░░░░░░██╗░██████╗
 ██╔════╝░████╗░██║██╔════╝░██║░░██╗░░██║██╔════╝
 ██║░░██╗░██╔██╗██║█████╗░░░╚██╗████╗██╔╝╚█████╗░
 ██║░░╚██╗██║╚████║██╔══╝░░░░████╔═████║░░╚═══██╗
 ╚██████╔╝██║░╚███║███████╗░░╚██╔╝░╚██╔╝░██████╔╝
 ░╚═════╝░╚═╝░░╚══╝╚══════╝░░░╚═╝░░░╚═╝░░╚═════╝░
-with pygooglenews - M4AR0LS''')
+Google News RSS - M4AR0LS""")
 
-def catcher():
-    global q
-    q = str(input("Enter your search term: "))
-    global lang
-    print("you can search in these languages and regions: \n"
-                 "af, ar, bg, bn, ca,cn, cs, cy, da, de, el, en, es, et, fa, fi, fr, gu, he, hi, hr, hu, id, it,\n "
-                 "ja, kn, ko, lt, lv, mk, ml, mr, ne, nl, no, pa, pl, pt, ro, ru, sk, sl, so, sq, sv, sw, ta, te,\n "
-                 "th, tl, tr,tw, uk, ur, vi\n ")
-    lang1 = (str(input("Enter the language of the article: "))).lower()
-    while lang1 != '':
-        break
-    else:
-        lang1 == 'pl'
-    lang = lang1.strip("./!@#$%^&*()_+=,./<>?:{}[]';01234567890")
-    global country
-    country1 = ((str(input("Enter the region of the article: "))).upper())
-    country = country1.strip("./!@#$%^&*()_+=,./<>?:{}[]';01234567890")
-    data = get_titles(q)
-    global timer
-    timer = time.strftime("%Y%m%d-%H%M%S")
-    if lang == 'pl':
-        df = pd.DataFrame(data)
-        df['sentiment'] = df['title'].apply(sentiment)
-        df['Date'] = pd.to_datetime(df['published'])
-        df['Date'] = df['Date'].dt.date
-        df = df.sort_values(by='Date', ascending=False)
-        df.to_csv(f'output_file_{timer}.csv')
-    else:
-        df = pd.DataFrame(data)
-        df['translation'] = df['title'].apply(translation)
-        df['sentiment'] = df['title'].apply(sentiment)
-        df['Date'] = pd.to_datetime(df['published'])
-        df['Date'] = df['Date'].dt.date
-        df = df.sort_values(by='Date', ascending=False)
-        df.to_csv(f'output_file_{timer}.csv')
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("query", nargs="?", help="search term (asked for if omitted)")
+    parser.add_argument("-l", "--lang", help="article language, e.g. en (default: en)")
+    parser.add_argument("-c", "--country", help="article region, e.g. US (default: US)")
+    parser.add_argument(
+        "--to",
+        default="en",
+        choices=LANGUAGES,
+        metavar="LANG",
+        help="translate titles into this language (default: en)",
+    )
+    parser.add_argument("-n", "--limit", type=int, help="maximum number of articles")
+    parser.add_argument("-w", "--when", help="only recent articles, e.g. 12h, 7d, 1y")
+    parser.add_argument("-o", "--output", help="output CSV file")
+    return parser.parse_args()
+
 
 def main():
+    args = parse_args()
     banner()
-    while True:
-        try:
-            catcher()
-            print(f"-- Process end .. You should open 'output_{timer}.csv' file -- ")
-            break
-        except (ValueError, KeyError, KeyboardInterrupt, EnvironmentError, IOError, LookupError):
-            print("Something wrong, try again ...")
-            break
+    if not args.query:
+        args.query = input("Enter your search term: ").strip()
+        args.lang = args.lang or input("Enter the language of the article [en]: ")
+        args.country = args.country or input("Enter the region of the article [US]: ")
+    if not args.query:
+        sys.exit("The search term cannot be empty.")
+    lang = (args.lang or "").strip().lower() or "en"
+    country = (args.country or "").strip().upper() or "US"
 
-main()
+    articles = NewsFeed(lang, country).search(args.query, when=args.when)[: args.limit]
+    if not articles:
+        sys.exit("No articles found.")
+
+    if not models.available():
+        sys.exit("Model libraries are missing, run: python3 start.py gnews.py")
+    print(f"Analysing {len(articles)} articles...")
+    rows = build_rows(articles, lang, args.to)
+    rows.sort(key=lambda row: row["date"], reverse=True)
+
+    path = args.output or f"output_file_{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    save_csv(rows, path)
+    print(f"-- Done. Saved {len(rows)} articles to '{path}' --")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nInterrupted.")
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

@@ -3,3 +3,10 @@
 .DS_Store
 node_modules/
 build/
+.venv/
+__pycache__/
+output_file_*.csv
+news.db
+export_*.csv
+*_analysis.csv
+.models/
